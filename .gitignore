@@ -8,5 +8,8 @@ wheels/
 *.bz2
 *.db*
 
+# Build artifacts
+out/
+
 # Virtual environments
 .venv
