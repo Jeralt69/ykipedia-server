@@ -90,6 +90,10 @@ RE_SPACE_BEFORE_PUNCT = re.compile(r"\s+([,.;:!?])")
 RE_MULTI_SPACE = re.compile(r"[ \t]{2,}")
 RE_MULTI_NL = re.compile(r"\n{3,}")
 RE_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
+# Wikitext bold/italic markers ('''bold''', ''italic'') leak as literal text
+# because we parse with skip_style_tags=True for speed; runs of 2+ apostrophes
+# never occur in clean prose, so strip them all.
+RE_STYLE_QUOTES = re.compile(r"'{2,}")
 RE_BAD_STARTER_TITLE = re.compile(
     r"^(?:\d{1,4}(?:\s?(?:BC|AD|BCE|CE))?|"
     r"(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}|"
@@ -151,7 +155,9 @@ def normalize_title(raw: str) -> str:
 
 
 def clean_display_title(raw: str) -> str:
-    return RE_MULTI_SPACE.sub(" ", html.unescape(raw).replace("_", " ").strip())
+    return RE_MULTI_SPACE.sub(
+        " ", RE_STYLE_QUOTES.sub("", html.unescape(raw).replace("_", " ").strip())
+    )
 
 
 def strip_wiki_tables(text: str) -> str:
@@ -197,6 +203,7 @@ def extract_categories(wikitext: str) -> tuple[str, str]:
 
 def clean_plain_text(text: str) -> str:
     """Normalize plain text left behind after wikitext stripping."""
+    text = RE_STYLE_QUOTES.sub("", text)
     text = html.unescape(text).replace("\u00a0", " ")
     text = RE_HTML_TAGS.sub(" ", text)
     text = RE_MAGIC_WORDS.sub("", text)
