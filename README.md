@@ -52,8 +52,11 @@ Both databases share one schema, ready for the Android app's Room 3 entities
 ## Pipeline stages
 
 1. **Stream & clean** — `bz2` + `iterparse` in constant memory; strips redirects,
-   stubs, disambiguation pages, `List of …`, tables, refs, galleries, and
-   non-article wikilink prefixes via `mwparserfromhell` + regex pre-stripping.
+   stubs, disambiguation pages, `List of …`, tables, refs, galleries, `<nowiki>`
+   wrappers, and non-article wikilink prefixes via `mwparserfromhell` + regex
+   pre-stripping. Pages whose cleaned text still carries residual markup
+   (vandalized or tokenizer-breaking edge cases, ~0.06% of the corpus) are
+   dropped rather than chased.
 2. **Resolve graph** — up to 2 redirect hops resolved in SQL; computes `in_degree`.
 3. **Index** — FTS5 rebuild + optimize, Room-compatible indexes, `VACUUM`
    (DELETE journal mode, no leftover `-wal`/`-shm` files).
@@ -63,5 +66,16 @@ Both databases share one schema, ready for the Android app's Room 3 entities
 
 ## Ship gate
 
-Open `starter.db` in a desktop SQLite viewer: readable 2–4 sentence card
-summaries, categories, zero leftover `{{templates}}` or `[[File:…]]` markup.
+Run after every build (exits nonzero on failure, so it can close out any build
+script or CI job):
+
+```bash
+uv run check_output.py --out-dir ./out
+```
+
+It verifies zero leftover wikitext markup (templates, links, refs, bold/italic
+quotes) in summaries, bodies, and anchors; no dangling link edges; full FTS5
+coverage; Room-readiness (no `room_master_table`, DELETE journal mode, no
+`-wal`/`-shm` sidecar files); and that `full_simplewiki.db` is a real full
+build, not a `--limit` smoke test. Then skim `starter.db` in a desktop SQLite
+viewer to eyeball card quality — but close it before the next rebuild.

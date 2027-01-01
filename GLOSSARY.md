@@ -34,5 +34,7 @@ this file is the single source of truth for the repo's language.
 - **FTS5** — SQLite's full-text search module. `articles_fts` is an
   external-content index over title, summary, and categories, kept in sync by
   triggers for later on-device writes.
-- **ship gate** — the manual check before a pack is usable: open `starter.db`
-  in a SQLite viewer and see clean cards with zero leftover wikitext markup.
+- **ship gate** — the automated check (`uv run check_output.py`) run after
+  every build: zero leftover wikitext markup, no dangling edges, full FTS5
+  coverage, Room-readiness, and a full pack that is not a `--limit` smoke
+  build. Exits nonzero on failure.

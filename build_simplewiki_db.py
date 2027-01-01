@@ -49,6 +49,14 @@ NON_ARTICLE_PREFIXES = frozenset({
 # Regexes compiled once for hot-loop performance.
 RE_REDIRECT = re.compile(r"^\s*#redirect\s*:?\s*\[\[([^\]|#]+)", re.IGNORECASE)
 RE_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# <nowiki> suppresses wikitext interpretation; for text extraction we WANT the
+# content interpreted (and thereby stripped), so unwrap instead of keeping it
+# literal. mwparserfromhell otherwise passes the wrapped markup through.
+RE_NOWIKI = re.compile(r"<nowiki>(.*?)</nowiki\s*>", re.IGNORECASE | re.DOTALL)
+# Vandalized/typo'd wikilinks like [[Sicily] (one closing bracket) cannot be
+# parsed, so they survive strip_code as literal text. Repair to plain text.
+# The (?!\]) lookahead keeps balanced [[Foo]] links untouched.
+RE_UNBALANCED_LINK = re.compile(r"\[\{2}([^\[\]]+)\](?!\])")
 RE_SELF_CLOSING_REF = re.compile(r"<ref\b[^>]*/\s*>", re.IGNORECASE)
 RE_REF_BLOCK = re.compile(r"<ref\b[^>]*>.*?</ref\s*>", re.IGNORECASE | re.DOTALL)
 RE_DROP_TAG_BLOCKS = re.compile(
@@ -86,6 +94,7 @@ RE_TRAILING_SECTION = re.compile(
 RE_HEADING = re.compile(r"^={2,}\s*(.*?)\s*={2,}\s*$", re.MULTILINE)
 RE_LIST_LINE = re.compile(r"^[*#:;]+\s*")
 RE_EMPTY_PARENS = re.compile(r"\([^A-Za-z0-9]*\)")
+RE_EMPTY_TEMPLATE = re.compile(r"\{\{\s*\}\}")
 RE_SPACE_BEFORE_PUNCT = re.compile(r"\s+([,.;:!?])")
 RE_MULTI_SPACE = re.compile(r"[ \t]{2,}")
 RE_MULTI_NL = re.compile(r"\n{3,}")
@@ -139,6 +148,7 @@ class BuildStats:
     lists_skipped: int = 0
     stubs_skipped: int = 0
     parse_errors: int = 0
+    markup_failed: int = 0
     kept: int = 0
     links_raw: int = 0
 
@@ -204,6 +214,7 @@ def extract_categories(wikitext: str) -> tuple[str, str]:
 def clean_plain_text(text: str) -> str:
     """Normalize plain text left behind after wikitext stripping."""
     text = RE_STYLE_QUOTES.sub("", text)
+    text = RE_EMPTY_TEMPLATE.sub("", text)
     text = html.unescape(text).replace("\u00a0", " ")
     text = RE_HTML_TAGS.sub(" ", text)
     text = RE_MAGIC_WORDS.sub("", text)
@@ -267,6 +278,17 @@ def is_non_article_link(target_raw: str) -> bool:
     return prefix in NON_ARTICLE_PREFIXES
 
 
+def has_residual_markup(summary: str, body: str) -> bool:
+    """
+    Final quality filter: a few dozen vandalized or tokenizer-breaking pages
+    (stray '{{' documentation fragments, links with braces inside, malformed
+    templates) still carry wikitext after cleaning. Skipping the ugliest
+    fraction of the corpus is cheaper than chasing every edge case — and the
+    ship gate (check_output.py) asserts the result is zero.
+    """
+    return any(tok in text for tok in ("{{", "[[", "<ref") for text in (summary, body))
+
+
 def parse_article_wikitext(
     raw_text: str,
     title: str,
@@ -287,11 +309,13 @@ def parse_article_wikitext(
 
     # Pre-strip noisy blocks before handing to mwparserfromhell for speed and accuracy.
     text = RE_COMMENT.sub("", raw_text)
+    text = RE_NOWIKI.sub(r"\1", text)
     text = RE_SELF_CLOSING_REF.sub("", text)
     text = RE_REF_BLOCK.sub("", text)
     text = RE_DROP_TAG_BLOCKS.sub("", text)
     text = RE_TRAILING_SECTION.split(text, maxsplit=1)[0]
     text = strip_wiki_tables(text)
+    text = RE_UNBALANCED_LINK.sub(r"\1", text)
 
     wikicode = mwparserfromhell.parse(text, skip_style_tags=True)
 
@@ -657,6 +681,8 @@ def build_full_db(
 
             if is_disambig:
                 stats.disambig += 1
+            elif has_residual_markup(summary, body):
+                stats.markup_failed += 1
             elif (
                 word_count < min_words
                 or len(summary) < 40
@@ -698,7 +724,8 @@ def build_full_db(
     print(
         f"  Parse done in {elapsed_parse:.1f}s | seen={stats.pages_seen:,} "
         f"kept={stats.kept:,} redirects={stats.redirects:,} disambig={stats.disambig:,} "
-        f"stubs={stats.stubs_skipped:,} errors={stats.parse_errors:,}"
+        f"stubs={stats.stubs_skipped:,} markup_failed={stats.markup_failed:,} "
+        f"errors={stats.parse_errors:,}"
     )
 
     article_count, edge_count = resolve_links_and_centrality(conn)
