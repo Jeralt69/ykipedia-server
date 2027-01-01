@@ -41,7 +41,9 @@ Both databases share one schema, ready for the Android app's Room 3 entities
 - `articles` — `id` (wiki page id), `title`, `title_norm`, `summary`
   (2–3 clean lead sentences for the card), `body`, `categories` (top 5,
   pipe-joined), `primary_category`, `word_count`, `read_seconds`,
-  `in_degree` (how many kept articles link here — feed ranking signal).
+  `in_degree` (how many kept articles link here — feed ranking signal),
+  `image_url` (nullable 320px thumbnail URL; the app caches images lazily
+  over Wi-Fi — image bytes are never bundled in the pack).
 - `article_links` — resolved, redirect-followed edges
   (`source_id`, `target_id`, `anchor_text`, `rank`) powering the
   rabbit-hole chips at the bottom of each card.

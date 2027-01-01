@@ -29,6 +29,10 @@ this file is the single source of truth for the repo's language.
   match links and redirects across articles.
 - **in_degree** — how many kept articles link *to* a given article. The
   feed's ranking signal and the starter curation's main sort key.
+- **image_url** — nullable 320px thumbnail URL for an article's lead image
+  (`Special:FilePath` on simple.wikipedia.org). The app caches thumbnails
+  lazily over Wi-Fi; the pack stores URLs only, never image bytes, which keeps
+  downloads lean and leaves Wikimedia's attribution on their file pages.
 - **Room 3** — the Android ORM (androidx.room3) the app uses; the schema here
   intentionally matches its expected table shapes, minus `room_master_table`.
 - **FTS5** — SQLite's full-text search module. `articles_fts` is an

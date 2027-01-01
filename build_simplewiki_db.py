@@ -28,6 +28,7 @@ import re
 import sqlite3
 import sys
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -107,6 +108,22 @@ RE_BAD_STARTER_TITLE = re.compile(
     r"^(?:\d{1,4}(?:\s?(?:BC|AD|BCE|CE))?|"
     r"(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2}|"
     r"List of |Lists of |Deaths in |Index of )",
+    re.IGNORECASE,
+)
+# Content image extraction (lead image only; URLs cached lazily by the app over
+# Wi-Fi — the DB stores a URL, never image bytes). Matches [[File:x.jpg|...]]
+# and infobox `| image = x.jpg` params. SVG icons/flags are skipped.
+RE_FILE_LINK = re.compile(
+    r"\[\[\s*(?:File|Image)\s*:\s*([^|\]\n#]+?\.(?:jpe?g|png|gif|webp))",
+    re.IGNORECASE,
+)
+RE_INFOBOX_IMAGE = re.compile(
+    r"\|\s*image\s*=\s*([^|\n}]+?\.(?:jpe?g|png|gif|webp))",
+    re.IGNORECASE,
+)
+RE_ICON_IMAGE = re.compile(
+    r"(?:icon|logo|flag|symbol|emblem|seal|barnstar|question book|ambox|"
+    r"commons|wiki|edit|padlock|arrow|stub)",
     re.IGNORECASE,
 )
 
@@ -289,23 +306,47 @@ def has_residual_markup(summary: str, body: str) -> bool:
     return any(tok in text for tok in ("{{", "[[", "<ref") for text in (summary, body))
 
 
+def extract_image_url(raw_text: str) -> str | None:
+    """
+    Return a 320px thumbnail URL for the article's lead image, or None.
+
+    Stored as a URL only — the Android app caches thumbnails opportunistically
+    over Wi-Fi. Fetching at view-time also keeps Wikimedia's attribution on
+    their file pages instead of redistributing images in the pack.
+    """
+    for pattern in (RE_FILE_LINK, RE_INFOBOX_IMAGE):
+        for match in pattern.finditer(raw_text):
+            filename = clean_display_title(match.group(1)).strip()
+            if not filename or RE_ICON_IMAGE.search(filename):
+                continue
+            # Special:FilePath resolves both local and Commons files and
+            # redirects to upload.wikimedia.org; width=320 is card-sized.
+            encoded = urllib.parse.quote(filename.replace(" ", "_"))
+            return (
+                f"https://simple.wikipedia.org/wiki/Special:FilePath/{encoded}?width=320"
+            )
+    return None
+
+
 def parse_article_wikitext(
     raw_text: str,
     title: str,
     max_links: int,
     max_body_chars: int,
-) -> tuple[str, str, str, str, int, list[tuple[str, str, int]], bool, bool]:
+) -> tuple[str, str, str, str, int, list[tuple[str, str, int]], str | None, bool, bool]:
     """
     Returns:
       (summary, body, categories, primary_category, word_count,
-       outbound_links[(target_norm, anchor_text, rank)], is_disambig, is_stub)
+       outbound_links[(target_norm, anchor_text, rank)], image_url,
+       is_disambig, is_stub)
     """
     is_stub = bool(RE_STUB_TEMPLATE.search(raw_text))
     is_disambig = bool(RE_DISAMBIG_TITLE.search(title) or RE_DISAMBIG_TEMPLATE.search(raw_text))
     if is_disambig:
-        return "", "", "", "General", 0, [], True, is_stub
+        return "", "", "", "General", 0, [], None, True, is_stub
 
     categories, primary_category = extract_categories(raw_text)
+    image_url = extract_image_url(raw_text)
 
     # Pre-strip noisy blocks before handing to mwparserfromhell for speed and accuracy.
     text = RE_COMMENT.sub("", raw_text)
@@ -364,7 +405,7 @@ def parse_article_wikitext(
         lead_plain = clean_plain_text(plain_raw)
 
     if RE_DISAMBIG_LEAD.search(lead_plain[:300]):
-        return "", "", "", "General", 0, [], True, is_stub
+        return "", "", "", "General", 0, [], None, True, is_stub
 
     body = clean_plain_text(plain_raw)
     if len(body) > max_body_chars:
@@ -372,7 +413,17 @@ def parse_article_wikitext(
 
     summary = extract_summary(lead_plain)
     word_count = len(body.split())
-    return summary, body, categories, primary_category, word_count, outbound, False, is_stub
+    return (
+        summary,
+        body,
+        categories,
+        primary_category,
+        word_count,
+        outbound,
+        image_url,
+        False,
+        is_stub,
+    )
 
 
 def init_schema(conn: sqlite3.Connection, include_staging: bool) -> None:
@@ -389,7 +440,8 @@ def init_schema(conn: sqlite3.Connection, include_staging: bool) -> None:
             primary_category TEXT NOT NULL,
             word_count INTEGER NOT NULL,
             read_seconds INTEGER NOT NULL,
-            in_degree INTEGER NOT NULL
+            in_degree INTEGER NOT NULL,
+            image_url TEXT
         );
 
         CREATE TABLE IF NOT EXISTS article_links (
@@ -559,8 +611,8 @@ def build_full_db(
                 """
                 INSERT OR REPLACE INTO articles
                     (id, title, title_norm, summary, body, categories,
-                     primary_category, word_count, read_seconds, in_degree)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                     primary_category, word_count, read_seconds, in_degree, image_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                 """,
                 article_batch,
             )
@@ -670,6 +722,7 @@ def build_full_db(
                     primary_category,
                     word_count,
                     outbound,
+                    image_url,
                     is_disambig,
                     is_stub,
                 ) = parse_article_wikitext(raw_text, title, max_links, max_body_chars)
@@ -703,6 +756,7 @@ def build_full_db(
                         primary_category,
                         word_count,
                         read_seconds,
+                        image_url,
                     )
                 )
                 for target_norm, anchor, rank in outbound:
@@ -760,7 +814,7 @@ def build_starter_db(
     candidates = src.execute(
         """
         SELECT id, title, title_norm, summary, body, categories,
-               primary_category, word_count, read_seconds, in_degree
+               primary_category, word_count, read_seconds, in_degree, image_url
         FROM articles
         WHERE word_count BETWEEN 120 AND 1200
           AND LENGTH(summary) >= 120
@@ -802,8 +856,8 @@ def build_starter_db(
         """
         INSERT INTO articles
             (id, title, title_norm, summary, body, categories,
-             primary_category, word_count, read_seconds, in_degree)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             primary_category, word_count, read_seconds, in_degree, image_url)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         selected,
     )

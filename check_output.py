@@ -95,6 +95,22 @@ def run_checks(db_path: Path, label: str, is_starter: bool) -> list[Check]:
         Check(f"{label}: FTS5 coverage", fts == articles, f"{fts:,}/{articles:,} rows")
     )
 
+    # Image URLs: nullable, but when present must be a well-formed https URL.
+    bad_images = conn.execute(
+        "SELECT COUNT(*) FROM articles "
+        "WHERE image_url IS NOT NULL AND image_url NOT LIKE 'https://%'"
+    ).fetchone()[0]
+    with_image = conn.execute(
+        "SELECT COUNT(*) FROM articles WHERE image_url IS NOT NULL"
+    ).fetchone()[0]
+    checks.append(
+        Check(
+            f"{label}: image URLs well-formed",
+            bad_images == 0,
+            f"{bad_images:,} malformed, {with_image:,}/{articles:,} have a lead image",
+        )
+    )
+
     # Room 3 readiness: Room adds room_master_table itself on first open.
     room_table = conn.execute(
         "SELECT COUNT(*) FROM sqlite_master WHERE name = 'room_master_table'"
